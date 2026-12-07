@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+dist/
+build/
+.claude/handoff/
+.claude/settings.local.json
+.playwright-mcp/

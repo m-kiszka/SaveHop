@@ -1,0 +1,804 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SaveHop</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5bd3'/%3E%3Cpath d='M9 13h12l-4-4M23 19H11l4 4' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f4f3ef;
+    --surface: #ffffff;
+    --surface-2: #f8f7f4;
+    --ink: #1d1d1b;
+    --ink-2: #5d5c57;
+    --line: #e2e0d9;
+    --accent: #2f5bd3;
+    --accent-ink: #ffffff;
+    --send: #1f7a4f;
+    --send-bg: #e3f3ea;
+    --recv: #2f5bd3;
+    --recv-bg: #e5ecfb;
+    --warn: #9a5b00;
+    --warn-bg: #fdf0d9;
+    --bad: #b3261e;
+    --bad-bg: #fbe4e2;
+    --radius: 10px;
+    --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614;
+      --surface: #1e1f1c;
+      --surface-2: #252622;
+      --ink: #ecebe6;
+      --ink-2: #a3a29b;
+      --line: #34352f;
+      --accent: #7c9cff;
+      --accent-ink: #0f1222;
+      --send: #6fd3a0;
+      --send-bg: #1b3328;
+      --recv: #8fb0ff;
+      --recv-bg: #1d2742;
+      --warn: #f0b85a;
+      --warn-bg: #3a2c12;
+      --bad: #ff8a80;
+      --bad-bg: #3d1c1a;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 20px 16px 64px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  header .machine { color: var(--ink-2); flex: 1; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  p.hint { margin: 0 0 14px; color: var(--ink-2); font-size: 14px; }
+  section { margin-bottom: 20px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .spread { justify-content: space-between; }
+  label.field { display: block; margin-bottom: 12px; }
+  label.field span { display: block; font-size: 13px; color: var(--ink-2); margin-bottom: 4px; }
+  input[type=text] {
+    width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; color: var(--ink);
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+  }
+  select {
+    width: 100%; min-height: 44px; padding: 8px 10px; font: inherit; color: var(--ink);
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+  }
+  input[type=text]:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.link { min-height: 32px; padding: 0; border: 0; background: none; color: var(--accent); font-size: 13px; }
+  button.link:hover { text-decoration: underline; }
+  .folder-ctl { margin-top: 4px; font-size: 13px; }
+  .folder-ctl input[type=text] { min-height: 38px; font-size: 13px; font-family: var(--mono); }
+  #send { margin-bottom: 20px; }
+  .check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+  .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+  button {
+    font: inherit; min-height: 44px; padding: 8px 18px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  }
+  button:hover:not(:disabled) { border-color: var(--ink-2); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.small { min-height: 34px; padding: 4px 12px; font-size: 14px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .muted { color: var(--ink-2); }
+  .mono { font-family: var(--mono); font-size: 13px; word-break: break-all; }
+  .banner { border-radius: 8px; padding: 10px 14px; margin: 0 0 12px; font-size: 14px; }
+  .banner.warn { background: var(--warn-bg); color: var(--warn); }
+  .banner.bad { background: var(--bad-bg); color: var(--bad); }
+  .banner.ok { background: var(--send-bg); color: var(--send); }
+
+  /* local saves */
+  .emus { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .emu-row + .emu-row { border-top: 1px solid var(--line); }
+  .emu-row > summary {
+    display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 18px;
+    cursor: pointer; list-style: none;
+  }
+  .emu-row > summary::-webkit-details-marker { display: none; }
+  .emu-row > summary:hover { background: var(--surface-2); }
+  .emu-name { font-weight: 600; min-width: 90px; }
+  .emu-status { flex: 1; font-size: 14px; }
+  .chevron { font-size: 22px; line-height: 1; color: var(--ink-2); transition: transform .15s; }
+  .emu-row[open] .chevron { transform: rotate(90deg); }
+  .emu-body { padding: 4px 18px 16px 40px; display: grid; gap: 14px; }
+  .cat h3 { margin: 0; font-size: 14px; }
+  .cat .mono { margin-top: 4px; }
+  .saves { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; max-height: 260px; overflow: auto; }
+  .saves li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  @media (max-width: 560px) { .emu-body { padding-left: 18px; } .emu-status { font-size: 13px; } }
+
+  /* hosting */
+  .switch { display: inline-flex; align-items: center; gap: 10px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); display: inline-block; }
+  .dot.on { background: var(--send); box-shadow: 0 0 0 4px var(--send-bg); }
+  .codebox { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
+  .codebox .big { font-family: var(--mono); font-size: 26px; font-weight: 600; letter-spacing: .08em; }
+  .codebox .addr { font-family: var(--mono); font-size: 16px; }
+  .events { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--ink-2); max-height: 140px; overflow: auto; }
+  .events li { padding: 2px 0; }
+
+  /* plan */
+  .summary { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+  .chip { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); }
+  .chip.send { background: var(--send-bg); color: var(--send); border-color: transparent; }
+  .chip.recv { background: var(--recv-bg); color: var(--recv); border-color: transparent; }
+  .chip.conf { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+  .group-title { font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 6px; }
+  .item {
+    display: grid; grid-template-columns: 28px 1fr auto; gap: 4px 12px; align-items: center;
+    padding: 12px 0; border-top: 1px solid var(--line);
+  }
+  .item input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+  .item .name { font-weight: 600; word-break: break-all; }
+  .item .meta { grid-column: 2 / 4; font-size: 13px; color: var(--ink-2); display: grid; grid-template-columns: auto 1fr; gap: 0 10px; }
+  .item .reason { grid-column: 2 / 4; font-size: 13px; color: var(--ink-2); }
+  .badge { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 6px; white-space: nowrap; }
+  .badge.send { background: var(--send-bg); color: var(--send); }
+  .badge.recv { background: var(--recv-bg); color: var(--recv); }
+  .badge.conf { background: var(--warn-bg); color: var(--warn); }
+  .badge.skip { background: var(--surface-2); color: var(--ink-2); }
+  .newer { color: var(--send); font-weight: 600; }
+  .choice { grid-column: 2 / 4; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .choice button { min-height: 38px; font-size: 14px; }
+  .choice button.picked { border-color: var(--accent); background: var(--recv-bg); color: var(--ink); font-weight: 600; }
+  .actions-bar {
+    position: sticky; bottom: 0; margin: 16px -18px -18px; padding: 14px 18px;
+    background: var(--surface); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius);
+  }
+  .log { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+  .spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: -3px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>SaveHop</h1>
+    <div class="machine" id="machine">…</div>
+    <button class="small" id="quit" title="Stop SaveHop">Quit</button>
+  </header>
+
+  <div id="global-error" class="banner bad" hidden></div>
+
+  <section>
+    <div class="row spread" style="margin-bottom:10px">
+      <h2>Saves on this machine</h2>
+      <button class="small" id="refresh">Refresh</button>
+    </div>
+    <div id="local-banners"></div>
+    <div class="emus" id="emus"><div class="muted">Looking for emulators…</div></div>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Sync with another machine</h2>
+      <p class="hint">On the other machine, open SaveHop and turn on “Allow connections”. Then enter the address and code it shows.</p>
+      <form id="connect-form">
+        <label class="field"><span>Address</span>
+          <input type="text" id="host" placeholder="192.168.1.50 or steamdeck.local" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field"><span>Code</span>
+          <input type="text" id="token" placeholder="a1b2c3" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="check"><input type="checkbox" id="states"> <span>Include PCSX2 savestates <span class="muted">(same PCSX2 version needed)</span></span></label>
+        <div class="row" style="margin-top:10px">
+          <button type="submit" class="primary" id="compare">Compare saves</button>
+          <span id="compare-status" class="muted"></span>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="row spread">
+        <h2>Allow connections</h2>
+        <span class="switch"><span class="dot" id="lan-dot"></span><span id="lan-state" class="muted">Off</span></span>
+      </div>
+      <p class="hint">Let the other machine compare and sync with this one. Turn it off when you are done.</p>
+      <div id="lan-on" hidden>
+        <div class="codebox">
+          <div class="muted" style="font-size:13px">Address</div>
+          <div id="lan-addresses"></div>
+          <div class="muted" style="font-size:13px; margin-top:8px">Code</div>
+          <div class="big" id="lan-token"></div>
+        </div>
+        <ul class="events" id="lan-events"></ul>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="lan-toggle">Turn on</button>
+        <button class="small" id="lan-newcode" hidden>New code</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="send">
+    <h2>Send a save</h2>
+    <p class="hint">Pick one save on this computer and copy it to the other machine, into the right emulator folder. Uses the address and code from “Sync with another machine”. Nothing else is synced.</p>
+    <label class="field"><span>Type</span>
+      <select id="send-type">
+        <option value="pcsx2/memcards">PCSX2 memory card (.ps2 file, or folder ending in .ps2)</option>
+        <option value="rpcs3/savedata">RPCS3 save (one folder from savedata)</option>
+        <option value="pcsx2/sstates">PCSX2 savestate (.p2s file)</option>
+      </select>
+    </label>
+    <div class="row">
+      <button type="button" id="pick-file">Choose file…</button>
+      <button type="button" id="pick-folder">Choose folder…</button>
+      <input type="file" id="file-input" hidden>
+      <input type="file" id="folder-input" webkitdirectory hidden>
+    </div>
+    <div id="send-chosen" hidden style="margin-top:12px">
+      <label class="field"><span>Name on the other machine</span>
+        <input type="text" id="send-name" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="muted" id="send-summary" style="margin:-4px 0 12px; font-size:13px"></div>
+    </div>
+    <div id="send-banner"></div>
+    <div class="row" style="margin-top:12px"><button class="primary" id="send-btn" disabled>Send</button></div>
+  </section>
+
+  <section id="plan" class="card" hidden>
+    <div class="row spread">
+      <h2 id="plan-title">Changes</h2>
+      <button class="small" id="recompare">Compare again</button>
+    </div>
+    <div class="row spread">
+      <div class="summary" id="plan-summary"></div>
+      <div class="row" id="plan-select" style="gap:6px">
+        <button class="small" type="button" id="select-all">Select all</button>
+        <button class="small" type="button" id="select-none">Select none</button>
+      </div>
+    </div>
+    <div id="plan-banners"></div>
+    <div id="plan-items"></div>
+    <details id="plan-same" hidden style="margin-top:12px">
+      <summary class="muted" style="cursor:pointer"></summary>
+      <ul class="events" id="plan-same-list" style="max-height:220px"></ul>
+    </details>
+    <div class="actions-bar row spread">
+      <label class="check" id="force-wrap" hidden><input type="checkbox" id="force"> Sync anyway (emulator is running)</label>
+      <span class="muted" id="sync-note"></span>
+      <button class="primary" id="sync">Sync</button>
+    </div>
+  </section>
+
+  <section id="result" class="card" hidden>
+    <h2>Result</h2>
+    <div id="result-body"></div>
+  </section>
+</div>
+
+<script>
+"use strict";
+const KEY = new URLSearchParams(location.hash.slice(1)).get("key") || "";
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+async function api(method, path, body) {
+  const res = await fetch("/api/" + path, {
+    method,
+    headers: { "X-UI-Key": KEY, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+function size(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024, i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+  return `${value.toFixed(1)} ${units[i]}`;
+}
+const when = (mtime) => new Date(mtime * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const shortTime = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function showError(message) {
+  const box = $("global-error");
+  box.textContent = message || "";
+  box.hidden = !message;
+  if (message) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ---------------------------------------------------------------- local saves */
+
+let peerName = "the other machine";
+
+async function loadLocal() {
+  try {
+    renderLocal(await api("GET", "local"));
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+function titlesOf(unit) {
+  return unit && unit.titles && unit.titles.length ? unit.titles.join(", ") : "";
+}
+
+function folderControl(c) {
+  const box = el("div", { class: "folder-ctl" });
+  const show = () => box.replaceChildren(el("span", {},
+    el("button", { class: "link", type: "button", onclick: edit }, c.root ? "Change folder" : "Choose folder"),
+    c.custom ? el("span", { class: "muted" }, " · chosen by hand") : null));
+  const save = async (path) => {
+    try { renderLocal(await api("POST", "path", { category: c.key, path })); showError(""); }
+    catch (err) { showError(err.message); }
+  };
+  function edit() {
+    const input = el("input", { type: "text", value: c.root || "", placeholder: "Full path of the folder", spellcheck: "false" });
+    box.replaceChildren(input, el("div", { class: "row", style: "margin-top:6px" },
+      el("button", { class: "small primary", type: "button", onclick: () => save(input.value) }, "Save"),
+      el("button", { class: "small", type: "button", onclick: show }, "Cancel"),
+      c.custom ? el("button", { class: "small", type: "button", onclick: () => save(null) }, "Use automatic") : null));
+    input.focus();
+  }
+  show();
+  return box;
+}
+
+function renderLocal(data) {
+  {
+    const m = data.machine;
+    $("machine").textContent = `${m.hostname} · ${m.platform} · v${m.version}`;
+    document.title = `SaveHop · ${m.hostname}`;
+    if (!$("host").value) $("host").value = data.settings.last_host || "";
+    if (!$("token").value) $("token").value = data.settings.last_token || "";
+    $("states").checked = !!data.settings.states;
+
+    const banners = $("local-banners");
+    banners.replaceChildren();
+    if (data.running.length) {
+      banners.append(el("div", { class: "banner warn" },
+        `Running now: ${data.running.join(", ")}. Close it before syncing, so its saves are not in use.`));
+    }
+    for (const note of data.notes) banners.append(el("div", { class: "banner warn" }, note));
+
+    const groups = new Map();
+    for (const c of data.categories) {
+      if (!groups.has(c.emulator)) groups.set(c.emulator, { name: c.emulator_name, cats: [] });
+      groups.get(c.emulator).cats.push(c);
+    }
+    $("emus").replaceChildren(...[...groups].map(([id, g]) => renderEmulator(id, g, data.running.includes(id))));
+  }
+}
+
+const openEmulators = new Set();
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function renderEmulator(id, group, running) {
+  const main = group.cats.filter((c) => !c.optional);
+  const found = main.some((c) => c.root);
+  const saves = main.reduce((n, c) => n + c.units.length, 0);
+  const total = main.reduce((n, c) => n + c.units.reduce((s, u) => s + u.size, 0), 0);
+  const status = !found ? "Not found on this machine" : saves ? `${plural(saves, "save")} · ${size(total)}` : "No saves yet";
+
+  const details = el("details", { class: "emu-row", open: openEmulators.has(id) },
+    el("summary", {},
+      el("span", { class: "dot" + (found ? " on" : "") }),
+      el("span", { class: "emu-name" }, group.name),
+      el("span", { class: "emu-status muted" }, status),
+      running ? el("span", { class: "badge conf" }, "running") : null,
+      el("span", { class: "chevron", "aria-hidden": "true" }, "›")),
+    el("div", { class: "emu-body" }, group.cats.map(renderCategory)));
+  details.addEventListener("toggle", () => {
+    if (details.open) openEmulators.add(id); else openEmulators.delete(id);
+  });
+  return details;
+}
+
+function renderCategory(c) {
+  const total = c.units.reduce((s, u) => s + u.size, 0);
+  return el("div", { class: "cat" },
+    el("div", { class: "row spread" },
+      el("h3", {}, c.label, c.optional ? el("span", { class: "muted" }, " · optional") : null),
+      el("span", { class: "muted", style: "font-size:13px" }, !c.root ? "not found"
+        : c.units.length ? `${plural(c.units.length, "save")} · ${size(total)}`
+        : c.exists ? "no saves yet" : "folder does not exist yet")),
+    c.root ? el("div", { class: "mono muted", title: c.source ? `Found via ${c.source}` : "" }, c.root) : null,
+    folderControl(c),
+    c.units.length ? el("ul", { class: "saves" }, c.units.map((u) => el("li", {},
+      el("span", {}, u.name, titlesOf(u) ? el("div", { class: "muted" }, titlesOf(u)) : null),
+      el("span", { class: "muted" }, size(u.size))))) : null);
+}
+
+/* ---------------------------------------------------------------- hosting */
+
+let lanTimer = null;
+
+function renderLan(s) {
+  $("lan-dot").classList.toggle("on", s.running);
+  $("lan-state").textContent = s.running ? `On · port ${s.port}` : "Off";
+  $("lan-on").hidden = !s.running;
+  $("lan-newcode").hidden = !s.running;
+  $("lan-toggle").textContent = s.running ? "Turn off" : "Turn on";
+  $("lan-toggle").className = s.running ? "" : "primary";
+  if (s.running) {
+    const port = s.port === s.default_port ? "" : `:${s.port}`;
+    $("lan-addresses").replaceChildren(...s.addresses.map((a) => el("div", { class: "addr" }, a + port)));
+    if (port) {
+      $("lan-addresses").append(el("div", { class: "muted", style: "font-size:13px; margin-top:4px" },
+        `Port ${s.default_port} was busy, so ${s.port} is used: type the address with “${port}” on the other machine.`));
+    }
+    $("lan-token").textContent = s.token;
+    const events = s.events.slice().reverse();
+    $("lan-events").replaceChildren(...(events.length
+      ? events.map((e) => el("li", {}, `${shortTime(e.time)}  ${e.client} ${e.text}`))
+      : [el("li", {}, "Waiting for the other machine…")]));
+  }
+  clearTimeout(lanTimer);
+  if (s.running) lanTimer = setTimeout(pollLan, 2000);
+}
+
+async function pollLan() {
+  try { renderLan(await api("GET", "lan")); } catch (_) { lanTimer = setTimeout(pollLan, 5000); }
+}
+
+$("lan-toggle").addEventListener("click", async () => {
+  const enable = $("lan-toggle").textContent === "Turn on";
+  $("lan-toggle").disabled = true;
+  try { renderLan(await api("POST", "lan", { enable })); showError(""); }
+  catch (err) { showError(err.message); }
+  finally { $("lan-toggle").disabled = false; }
+});
+
+$("lan-newcode").addEventListener("click", async () => {
+  try { renderLan(await api("POST", "lan", { enable: true, new_token: true })); }
+  catch (err) { showError(err.message); }
+});
+
+/* ---------------------------------------------------------------- compare */
+
+let plan = null;
+const choices = new Map();   // key -> "push" | "pull" | null (skip)
+const refreshers = new Map(); // key -> function that redraws that item
+
+function selectAll(on) {
+  if (!plan) return;
+  for (const a of plan.actions) {
+    if (a.op === "same") continue;
+    if (!on) choices.set(a.key, null);
+    else if (a.op !== "conflict") choices.set(a.key, a.op);
+    else if (!choices.get(a.key) && newerSide(a)) choices.set(a.key, newerSide(a));  // keep the newer version
+  }
+  refreshers.forEach((redraw) => redraw());
+  updateSummary();
+}
+$("select-all").addEventListener("click", () => selectAll(true));
+$("select-none").addEventListener("click", () => selectAll(false));
+
+function busy(button, label) {
+  const old = button.textContent;
+  button.disabled = true;
+  button.replaceChildren(el("span", { class: "spinner" }), " ", label);
+  return () => { button.disabled = false; button.textContent = old; };
+}
+
+async function compare() {
+  showError("");
+  $("result").hidden = true;
+  const done = busy($("compare"), "Comparing…");
+  try {
+    plan = await api("POST", "compare", {
+      host: $("host").value, token: $("token").value, states: $("states").checked,
+    });
+    renderPlan();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    done();
+  }
+}
+
+$("connect-form").addEventListener("submit", (e) => { e.preventDefault(); compare(); });
+$("recompare").addEventListener("click", compare);
+
+function newerSide(a) {
+  if (!a.local || !a.remote) return null;
+  const diff = a.local.mtime - a.remote.mtime;
+  if (Math.abs(diff) <= 2) return null;
+  return diff > 0 ? "push" : "pull";
+}
+
+function renderPlan() {
+  peerName = plan.peer.hostname || "the other machine";
+  $("plan").hidden = false;
+  $("plan-title").textContent = `Changes between this machine and ${peerName}`;
+  choices.clear();
+  refreshers.clear();
+  $("plan-select").hidden = !plan.actions.some((a) => a.op !== "same");
+  for (const a of plan.actions) {
+    if (a.op === "push" || a.op === "pull") choices.set(a.key, a.op);
+    if (a.op === "conflict") choices.set(a.key, null);
+  }
+
+  const banners = $("plan-banners");
+  banners.replaceChildren();
+  for (const msg of plan.skipped) banners.append(el("div", { class: "banner warn" }, `Skipped: ${msg}`));
+  if (plan.running.length) {
+    banners.append(el("div", { class: "banner bad" },
+      `${plan.running.join(", ")} is running on one of the machines. Close it before syncing.`));
+  }
+  $("force-wrap").hidden = !plan.running.length;
+  $("force").checked = false;
+
+  const work = plan.actions.filter((a) => a.op !== "same");
+  const same = plan.actions.filter((a) => a.op === "same");
+  const items = $("plan-items");
+  items.replaceChildren();
+  if (!work.length) {
+    items.append(el("div", { class: "banner ok" },
+      plan.actions.length ? "Everything is already in sync." : "No saves found on either machine."));
+  }
+  let lastGroup = null;
+  for (const a of work) {
+    if (a.label !== lastGroup) {
+      items.append(el("div", { class: "group-title" }, a.label));
+      lastGroup = a.label;
+    }
+    items.append(renderItem(a));
+  }
+
+  $("plan-same").hidden = !same.length;
+  $("plan-same").querySelector("summary").textContent =
+    `${same.length} save${same.length === 1 ? " is" : "s are"} already identical`;
+  $("plan-same-list").replaceChildren(...same.map((a) => el("li", {}, `${a.label}: ${a.name}`)));
+  updateSummary();
+  $("plan").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function sideLine(label, unit, isNewer) {
+  return [
+    el("span", {}, label),
+    el("span", {}, unit
+      ? [`${when(unit.mtime)} · ${size(unit.size)}`, isNewer ? el("span", { class: "newer" }, "  newer") : null]
+      : "missing"),
+  ];
+}
+
+function renderItem(a) {
+  const newer = newerSide(a);
+  const box = el("input", { type: "checkbox", checked: a.op !== "conflict", "aria-label": `Include ${a.name}` });
+  const badge = el("span", { class: "badge" });
+  const choice = a.op === "conflict" ? el("div", { class: "choice" }) : null;
+
+  function refresh() {
+    const pick = choices.get(a.key);
+    box.checked = !!pick;
+    if (!pick) { badge.className = "badge " + (a.op === "conflict" ? "conf" : "skip"); badge.textContent = a.op === "conflict" ? "Choose a version" : "Skip"; }
+    else if (pick === "push") { badge.className = "badge send"; badge.textContent = `Send to ${peerName} →`; }
+    else { badge.className = "badge recv"; badge.textContent = "← Receive"; }
+    if (choice) {
+      for (const b of choice.children) b.classList.toggle("picked", b.dataset.op === (pick || "skip"));
+    }
+    updateSummary();
+  }
+  refreshers.set(a.key, refresh);
+
+  box.addEventListener("change", () => {
+    if (a.op === "conflict") choices.set(a.key, box.checked ? (newer || "push") : null);
+    else choices.set(a.key, box.checked ? a.op : null);
+    refresh();
+  });
+
+  if (choice) {
+    const opt = (op, text) => el("button", {
+      type: "button", "data-op": op, onclick: () => { choices.set(a.key, op === "skip" ? null : op); refresh(); },
+    }, text);
+    choice.append(
+      opt("push", `Keep this machine’s${newer === "push" ? " (newer)" : ""}`),
+      opt("pull", `Keep ${peerName}’s${newer === "pull" ? " (newer)" : ""}`),
+      opt("skip", "Skip for now"),
+    );
+  }
+
+  const node = el("div", { class: "item" },
+    box,
+    el("div", { class: "name" }, a.name,
+      titlesOf(a.local) || titlesOf(a.remote)
+        ? el("div", { class: "muted", style: "font-weight:400; font-size:13px" }, titlesOf(a.local) || titlesOf(a.remote))
+        : null),
+    badge,
+    el("div", { class: "meta" },
+      sideLine("This machine", a.local, newer === "push"),
+      sideLine(peerName, a.remote, newer === "pull")),
+    el("div", { class: "reason" }, capitalize(a.reason)),
+    choice);
+  refresh();
+  return node;
+}
+
+const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function updateSummary() {
+  if (!plan) return;
+  let send = 0, recv = 0, open = 0;
+  for (const a of plan.actions) {
+    const pick = choices.get(a.key);
+    if (pick === "push") send++;
+    else if (pick === "pull") recv++;
+    else if (a.op === "conflict") open++;
+  }
+  const same = plan.actions.filter((a) => a.op === "same").length;
+  $("plan-summary").replaceChildren(...[
+    el("span", { class: "chip send" }, `${send} to send`),
+    el("span", { class: "chip recv" }, `${recv} to receive`),
+    open ? el("span", { class: "chip conf" }, `${open} need a decision`) : null,
+    el("span", { class: "chip" }, `${same} identical`),
+  ].filter(Boolean));
+  const total = send + recv;
+  $("sync").textContent = total ? `Sync ${total} save${total === 1 ? "" : "s"}` : "Nothing to sync";
+  $("sync").disabled = !total || (plan.running.length && !$("force").checked);
+  $("sync-note").textContent = total ? "Replaced saves are backed up first." : "";
+}
+$("force").addEventListener("change", updateSummary);
+
+/* ---------------------------------------------------------------- sync */
+
+$("sync").addEventListener("click", async () => {
+  const decisions = [...choices].filter(([, op]) => op).map(([key, op]) => ({ key, op }));
+  const done = busy($("sync"), "Syncing…");
+  showError("");
+  try {
+    const r = await api("POST", "sync", { plan_id: plan.plan_id, decisions, force: $("force").checked });
+    $("plan").hidden = true;
+    plan = null;
+    renderResult(r);
+    loadLocal();
+  } catch (err) {
+    showError(err.message);
+    done();
+    return;
+  }
+  done();
+});
+
+function renderResult(r) {
+  const body = $("result-body");
+  const ok = !r.errors.length;
+  body.replaceChildren(el("div", {},
+    el("div", { class: "banner " + (ok ? "ok" : "bad") },
+      `${r.pulled} received, ${r.pushed} sent` + (ok ? "." : `, ${r.errors.length} failed.`)),
+    r.done.length ? el("div", { class: "log" }, r.done.map((k) => `✓ ${k}`).join("\n")) : null,
+    r.errors.length ? el("div", { class: "log" }, r.errors.map((e) => `✗ ${e}`).join("\n")) : null,
+    r.backup_dir ? el("p", { class: "hint", style: "margin-top:12px" },
+      "Previous versions of the saves replaced here: ", el("span", { class: "mono" }, r.backup_dir)) : null,
+    r.pushed ? el("p", { class: "hint" },
+      `Saves replaced on ${r.peer} were backed up there, in its SaveHop backups folder.`) : null,
+  ));
+  $("result").hidden = false;
+  $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+/* ---------------------------------------------------------------- send a save */
+
+let chosen = null;   // { kind: "file" | "dir", files: [{ file, path }] }
+
+function setChosen(next) {
+  chosen = next;
+  $("send-banner").replaceChildren();
+  $("send-chosen").hidden = !chosen;
+  $("send-btn").disabled = !chosen;
+  if (!chosen) return;
+  const name = chosen.name;
+  $("send-name").value = name;
+  const total = chosen.files.reduce((s, f) => s + f.file.size, 0);
+  $("send-summary").textContent = chosen.kind === "file"
+    ? `File · ${size(total)}`
+    : `Folder · ${chosen.files.length} file${chosen.files.length === 1 ? "" : "s"} · ${size(total)}`;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".ps2")) $("send-type").value = "pcsx2/memcards";
+  else if (lower.endsWith(".p2s")) $("send-type").value = "pcsx2/sstates";
+  else if (chosen.files.some((f) => f.path.toUpperCase() === "PARAM.SFO")) $("send-type").value = "rpcs3/savedata";
+}
+
+$("pick-file").addEventListener("click", () => $("file-input").click());
+$("pick-folder").addEventListener("click", () => $("folder-input").click());
+$("file-input").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (file) setChosen({ kind: "file", name: file.name, files: [{ file, path: "" }] });
+  e.target.value = "";
+});
+$("folder-input").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length) { showError("That folder is empty."); return; }
+  const top = files[0].webkitRelativePath.split("/")[0];
+  setChosen({
+    kind: "dir", name: top,
+    files: files.map((file) => ({ file, path: file.webkitRelativePath.split("/").slice(1).join("/") })),
+  });
+});
+
+async function toBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+async function sendSave(overwrite) {
+  if (!chosen) return;
+  showError("");
+  const banner = $("send-banner");
+  banner.replaceChildren();
+  const done = busy($("send-btn"), "Sending…");
+  try {
+    const files = await Promise.all(chosen.files.map(async ({ file, path }) =>
+      ({ path, mtime: file.lastModified, data: await toBase64(file) })));
+    const r = await api("POST", "upload", {
+      host: $("host").value, token: $("token").value, category: $("send-type").value,
+      name: $("send-name").value, kind: chosen.kind, files, overwrite,
+    });
+    if (r.status === "exists") {
+      const titles = titlesOf(r.remote);
+      banner.append(el("div", { class: "banner warn" },
+        `${r.peer} already has ${r.name}${titles ? ` (${titles})` : ""}, saved ${when(r.remote.mtime)}, ${size(r.remote.size)}. `,
+        "Replace it? Its current version is backed up there first.",
+        el("div", { class: "row", style: "margin-top:8px" },
+          el("button", { class: "small primary", type: "button", onclick: () => sendSave(true) }, "Replace"),
+          el("button", { class: "small", type: "button", onclick: () => banner.replaceChildren() }, "Cancel"))));
+    } else if (r.status === "identical") {
+      banner.append(el("div", { class: "banner ok" }, `${r.peer} already has exactly this ${r.name}. Nothing to send.`));
+    } else {
+      banner.append(el("div", { class: "banner ok" },
+        `${r.status === "replaced" ? "Replaced" : "Sent"} ${r.name} on ${r.peer}, in `, el("span", { class: "mono" }, r.folder), "."));
+    }
+  } catch (err) {
+    banner.append(el("div", { class: "banner bad" }, err.message));
+  } finally {
+    done();
+  }
+}
+$("send-btn").addEventListener("click", () => sendSave(false));
+
+/* ---------------------------------------------------------------- misc */
+
+$("refresh").addEventListener("click", loadLocal);
+$("quit").addEventListener("click", async () => {
+  try { await api("POST", "quit"); } catch (_) { /* server is gone */ }
+  document.body.replaceChildren(el("div", { class: "wrap" },
+    el("h1", {}, "SaveHop stopped"), el("p", { class: "hint" }, "You can close this tab.")));
+});
+
+if (!KEY) {
+  showError("This page needs the link printed by SaveHop (it contains an access key). Start SaveHop again.");
+} else {
+  loadLocal();
+  pollLan();
+}
+</script>
+</body>
+</html>

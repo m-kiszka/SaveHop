@@ -1,0 +1,27 @@
+#!/bin/sh
+# Entry point of the savehop AppImage. Runs the bundled savehop.pyz with the system python3
+# (SteamOS ships one). When started by double-click, opens a terminal window so the address
+# and messages are visible; closing that window stops savehop.
+HERE="$(dirname "$(readlink -f "$0")")"
+APP="$HERE/usr/share/savehop/savehop.pyz"
+
+if ! command -v python3 >/dev/null 2>&1; then
+    message="SaveHop needs python3, which was not found on this system."
+    if command -v kdialog >/dev/null 2>&1; then kdialog --error "$message"; else echo "$message" >&2; fi
+    exit 1
+fi
+
+if [ ! -t 1 ] && [ $# -eq 0 ] && [ -z "$SAVEHOP_NO_TERMINAL" ]; then
+    for term in konsole x-terminal-emulator gnome-terminal xterm; do
+        if command -v "$term" >/dev/null 2>&1; then
+            export SAVEHOP_NO_TERMINAL=1
+            case "$term" in
+                konsole) exec konsole --hide-menubar -p tabtitle=SaveHop -e python3 "$APP" ;;
+                gnome-terminal) exec gnome-terminal -- python3 "$APP" ;;
+                *) exec "$term" -e python3 "$APP" ;;
+            esac
+        fi
+    done
+fi
+
+exec python3 "$APP" "$@"
