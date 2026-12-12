@@ -135,6 +135,30 @@ def cmd_sync(args) -> int:
     return 1 if result.errors or result.conflicts else 0
 
 
+def cmd_card(args) -> int:
+    from pathlib import Path
+
+    from savehop.ps2card import CardError, MemoryCard, export_to_folder_card
+
+    try:
+        with MemoryCard(Path(args.image)) as card:
+            if not args.export:
+                print(f"{args.image}: {'with' if card.has_ecc else 'without'} ECC")
+                for save in card.saves():
+                    kind = "  (PS1)" if save.kind == "ps1" else ""
+                    print(f"  {save.name:<22} {save.size:>8} B  {save.title or ''}{kind}")
+                return 0
+            if not args.to:
+                print("ERROR: --export needs --to, the folder card to copy the save into (e.g. .../memcards/Sims2.ps2)")
+                return 2
+            target = export_to_folder_card(card, args.export, Path(args.to))
+            print(f"Copied {args.export} to {target}")
+            return 0
+    except (CardError, OSError) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="savehop",
@@ -160,6 +184,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("find", help="list machines on the local network that run `serve` or allow connections")
     p.add_argument("--timeout", type=float, default=1.5, help="seconds to wait for answers")
     p.set_defaults(func=cmd_find)
+
+    p = sub.add_parser("card", help="list the saves in a .ps2 memory card file, or copy one into a folder card")
+    p.add_argument("image", help="the .ps2 file (it is only read, never changed)")
+    p.add_argument("--export", metavar="SAVE", help="name of the save to copy, e.g. BASLUS-21265")
+    p.add_argument("--to", metavar="FOLDER", help="folder card to copy it into; created when missing")
+    p.set_defaults(func=cmd_card)
 
     p = sub.add_parser("sync", help="sync with a machine that runs `serve`")
     p.add_argument("host", help=f"address of the other machine, optionally host:port (default port {DEFAULT_PORT})")

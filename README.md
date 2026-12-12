@@ -78,6 +78,8 @@ for private networks, otherwise the machine cannot be found or reached.
 python savehop.pyz detect                          # show the folders that were found
 python savehop.pyz serve                           # same as "Allow connections"
 python savehop.pyz find                            # list machines that allow connections
+python savehop.pyz card Mcd001.ps2                  # list the saves in a .ps2 card file
+python savehop.pyz card Mcd001.ps2 --export BASLUS-21265 --to <memcards>/Sims2.ps2
 python savehop.pyz sync 192.168.1.50 --token CODE  # compare and sync with a machine that serves
 ```
 
@@ -92,6 +94,10 @@ directly:
 ```json
 {"paths": {"pcsx2/memcards": "D:/PCSX2/memcards", "rpcs3/savedata": "D:/RPCS3/dev_hdd0/home/00000001/savedata"}}
 ```
+
+`card` only reads the `.ps2` file. `--export` copies one save into a folder card and creates
+the card (with block 0 of the image as its `_pcsx2_superblock`) when it does not exist yet.
+This is new: check the result in PCSX2 before deleting anything.
 
 ## Notes
 
