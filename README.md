@@ -114,3 +114,7 @@ This is new: check the result in PCSX2 before deleting anything.
 ```
 python -m unittest discover -s tests -t .
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
