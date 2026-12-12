@@ -15,27 +15,35 @@ This project was written with the help of an AI assistant.
     to `~/Emulation/storage/rpcs3/dev_hdd0`.
   - Any folder can also be set by hand.
 - Compares the saves on both machines and copies them in either direction. The unit that is
-  copied is one PCSX2 memory card (a `.ps2` file or a folder card) or one RPCS3 save folder.
+  copied is one PCSX2 memory card file (`.ps2`), one save inside a PCSX2 folder card
+  (`Card.ps2/BASLUS-21265`), or one RPCS3 save folder. A folder card that is missing on the
+  other machine is created there with the card's `_pcsx2_superblock`.
   PCSX2 savestates are included only on request, since they need the same PCSX2 version.
 - Remembers what was synced last time, so it knows which side changed. When both sides changed,
   or on the first sync when they differ, you decide which version to keep.
 - Can also send a single save to the other machine without syncing anything else.
+- Finds other machines on the network that have **Allow connections** turned on (any number,
+  Windows or Linux), and remembers the code of machines it has connected to before.
+- Lists the backups and puts any of them back.
 - Shows game titles read from the saves (`PARAM.SFO` for PS3, `icon.sys` for PS2 saves in
   folder cards). Saves inside `.ps2` file cards are not read.
 
 Before a save is replaced, the old version is moved to a backups folder
 (`%LOCALAPPDATA%\savehop\backups` on Windows, `~/.local/share/savehop/backups` on Linux).
-The last 30 runs are kept. Deleted saves are not deleted on the other side. Syncing is refused
+The last 30 runs are kept, and the **Backups** section of the page can restore any of them
+(the version it replaces is backed up as well). Deleted saves are not deleted on the other side. Syncing is refused
 while PCSX2 or RPCS3 is running on either machine.
 
 ## Requirements
 
-Python 3.9 or newer. SteamOS includes it; on Windows install it from python.org.
+`SaveHop.exe` on Windows needs nothing else. `savehop.pyz` and the AppImage need Python 3.9
+or newer; SteamOS includes it.
 
 ## Build
 
 ```
 python build.py                    # dist/savehop.pyz
+packaging\windows\build.cmd        # dist\SaveHop.exe (needs: python -m pip install pyinstaller)
 sh packaging/appimage/build.sh     # dist/savehop-x86_64.AppImage (on Linux or WSL)
 ```
 
@@ -46,7 +54,8 @@ downloads `appimagetool` on first use.
 
 Start SaveHop on both machines:
 
-- Windows: `py savehop.pyz` (or double-click the file).
+- Windows: double-click `SaveHop.exe`, or run `py savehop.pyz`. SmartScreen may warn about
+  an unsigned program the first time ("More info" > "Run anyway").
 - Steam Deck, Desktop Mode: mark the AppImage as executable (Properties > Permissions) and
   double-click it, or run `python3 savehop.pyz` in Konsole.
 
@@ -54,18 +63,21 @@ A console window shows a link and the page opens in the browser. Keep the consol
 closing it, or the Quit button, stops SaveHop.
 
 1. On one machine, turn on **Allow connections**. It shows its address and a code.
-2. On the other machine, enter them under **Sync with another machine** and click
-   **Compare saves**. Pick what to copy and click **Sync**.
+2. On the other machine, click **Find machines** and pick it, or type its address. Enter the
+   code and click **Compare saves**. Pick what to copy and click **Sync**.
 3. To copy one save only, use **Send a save** and choose the file or folder.
 
 The connection uses port 28765, or the next free one if it is taken; the address shown then
-includes the port. On Windows the firewall asks once whether Python may accept connections.
+includes the port. Finding machines uses UDP broadcasts on port 28765 within the local network.
+On Windows the firewall asks once whether SaveHop (or Python) may accept connections; allow it
+for private networks, otherwise the machine cannot be found or reached.
 
 ### Command line
 
 ```
 python savehop.pyz detect                          # show the folders that were found
 python savehop.pyz serve                           # same as "Allow connections"
+python savehop.pyz find                            # list machines that allow connections
 python savehop.pyz sync 192.168.1.50 --token CODE  # compare and sync with a machine that serves
 ```
 
@@ -85,7 +97,8 @@ directly:
 
 - A `.ps2` memory card file holds the saves of every game on it, so it is synced as a whole.
   If different games are saved on both machines between syncs, one version of the card has to
-  win. Giving a game its own card avoids this.
+  win. Folder cards do not have this problem: each save in them is synced on its own.
+- Both machines need the same SaveHop version; a mismatch is reported when connecting.
 - Traffic is plain HTTP on the local network, checked with the code shown by the serving
   machine. Turn **Allow connections** off when you are done.
 - The browser page only accepts requests from the same computer, with the key from its link.

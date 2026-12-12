@@ -14,7 +14,8 @@ IS_WINDOWS = os.name == "nt"
 PCSX2_MEMCARDS = "pcsx2/memcards"
 PCSX2_SSTATES = "pcsx2/sstates"
 RPCS3_SAVEDATA = "rpcs3/savedata"
-ALL_CATEGORIES = (PCSX2_MEMCARDS, PCSX2_SSTATES, RPCS3_SAVEDATA)
+PCSX2_FOLDERCARDS = "pcsx2/foldercards"  # saves inside folder memory cards; same folder as memcards
+ALL_CATEGORIES = (PCSX2_MEMCARDS, PCSX2_FOLDERCARDS, PCSX2_SSTATES, RPCS3_SAVEDATA)
 
 RPCS3_USER = "00000001"
 
@@ -239,6 +240,9 @@ def detect(home: Path | None = None, windows: bool | None = None, config_path: P
 
     config_path = config_path or app_data_dir() / "config.json"
     apply_overrides(det, config_path)
+    det.roots.pop(PCSX2_FOLDERCARDS, None)
+    if PCSX2_MEMCARDS in det.roots:
+        det.set(PCSX2_FOLDERCARDS, det.roots[PCSX2_MEMCARDS], det.sources[PCSX2_MEMCARDS])
     if PCSX2_MEMCARDS not in det.roots:
         det.notes.append("PCSX2 not found. Run PCSX2 once, or choose the memory card folder by hand.")
     if RPCS3_SAVEDATA not in det.roots:

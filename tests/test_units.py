@@ -10,8 +10,12 @@ from savehop.units import (
     hash_unit,
     hash_zip,
     install_unit,
+    find_backup,
     is_valid_name,
+    list_backups,
+    name_allowed,
     pack_unit,
+    restore_backup,
     scan_category,
     split_key,
 )
@@ -48,11 +52,14 @@ class UnitTests(unittest.TestCase):
         root = self.tmp / "memcards"
         root.mkdir()
         (root / "Mcd001.ps2").write_bytes(b"card")
-        (root / "Folder.ps2").mkdir()
+        (root / "Folder.ps2" / "SAVE-A").mkdir(parents=True)
+        (root / "Folder.ps2" / "SAVE-A" / "data").write_bytes(b"a")
         (root / "Folder.ps2" / "_pcsx2_superblock").write_bytes(b"sb")
         (root / "notes.txt").write_text("x")
+        (root / "notacard" / "SAVE-B").mkdir(parents=True)
         (root / ".savehop-staging-x").mkdir()
-        self.assertEqual(sorted(scan_category(root, SPECS["pcsx2/memcards"])), ["Folder.ps2", "Mcd001.ps2"])
+        self.assertEqual(sorted(scan_category(root, SPECS["pcsx2/memcards"])), ["Mcd001.ps2"])
+        self.assertEqual(sorted(scan_category(root, SPECS["pcsx2/foldercards"])), ["Folder.ps2/SAVE-A"])
 
         saves = self.tmp / "savedata"
         saves.mkdir()
@@ -129,9 +136,75 @@ class UnitTests(unittest.TestCase):
         from savehop.units import read_titles, unit_info
         self.assertEqual(read_titles(ps3), ["Uncharted: Drake’s Fortune"])
         self.assertEqual(read_titles(card), ["THE SIMS 2 Save"])
-        self.assertEqual(unit_info(self.tmp, "Sims2.ps2").titles, ["THE SIMS 2 Save"])
+        self.assertEqual(unit_info(self.tmp, "Sims2.ps2/BASLUS-21265").titles, ["THE SIMS 2 Save"])
         (self.tmp / "Mcd001.ps2").write_bytes(b"x")
         self.assertEqual(read_titles(self.tmp / "Mcd001.ps2"), [])
+
+    def make_card_save(self, root, card="Sims2.ps2", save="BASLUS-21265", content=b"sims", superblock=b"sb"):
+        (root / card / save).mkdir(parents=True, exist_ok=True)
+        (root / card / save / "save.dat").write_bytes(content)
+        if superblock is not None:
+            (root / card / "_pcsx2_superblock").write_bytes(superblock)
+        return f"{card}/{save}"
+
+    def test_folder_card_save_travels_with_its_superblock(self):
+        src, dst = self.tmp / "src", self.tmp / "dst"
+        name = self.make_card_save(src)
+        data = pack_unit(src, name)
+        self.assertEqual(hash_zip(data, name), hash_unit(src, name))  # the superblock is not hashed
+
+        # A card that does not exist yet is created with the superblock.
+        install_unit(dst, name, data, self.tmp / "b")
+        self.assertEqual((dst / "Sims2.ps2" / "_pcsx2_superblock").read_bytes(), b"sb")
+        self.assertEqual(hash_unit(dst, name), hash_unit(src, name))
+
+        # An existing card keeps its own superblock; the replaced save is backed up with a copy of it.
+        (dst / "Sims2.ps2" / "_pcsx2_superblock").write_bytes(b"dst sb")
+        (src / "Sims2.ps2" / "BASLUS-21265" / "save.dat").write_bytes(b"newer")
+        backup = install_unit(dst, name, pack_unit(src, name), self.tmp / "b")
+        self.assertEqual((dst / "Sims2.ps2" / "_pcsx2_superblock").read_bytes(), b"dst sb")
+        self.assertEqual((backup.parent / "_pcsx2_superblock").read_bytes(), b"dst sb")
+
+        # Without any superblock the card cannot be created.
+        bare = self.tmp / "bare"
+        bare_name = self.make_card_save(bare, card="Bare.ps2", superblock=None)
+        with self.assertRaises(ValueError):
+            install_unit(self.tmp / "dst2", bare_name, pack_unit(bare, bare_name), self.tmp / "b")
+        self.assertFalse((self.tmp / "dst2" / "Bare.ps2" / "BASLUS-21265").exists())
+
+    def test_nested_names(self):
+        spec = SPECS["pcsx2/foldercards"]
+        self.assertTrue(name_allowed(spec, "Sims2.ps2/BASLUS-21265"))
+        for bad in ("Sims2.ps2", "Sims2/BASLUS-21265", "Sims2.ps2/../x", "a.ps2/b/c"):
+            self.assertFalse(name_allowed(spec, bad), bad)
+        self.assertEqual(split_key("pcsx2/foldercards/Sims2.ps2/X"), ("pcsx2/foldercards", "Sims2.ps2/X"))
+
+    def test_list_and_restore_backups(self):
+        root, backups = self.tmp / "cards", self.tmp / "backups"
+        name = self.make_card_save(root, content=b"first")
+        (root / "Mcd001.ps2").write_bytes(b"card one")
+        src = self.tmp / "src"
+        self.make_card_save(src, content=b"second")
+        (src / "Mcd001.ps2").write_bytes(b"card two")
+
+        session = BackupSession(backups)
+        install_unit(root, name, pack_unit(src, name), session.dir_for("pcsx2/foldercards"))
+        install_unit(root, "Mcd001.ps2", pack_unit(src, "Mcd001.ps2"), session.dir_for("pcsx2/memcards"))
+        (src / "Mcd001.ps2").write_bytes(b"card three")
+        install_unit(root, "Mcd001.ps2", pack_unit(src, "Mcd001.ps2"), session.dir_for("pcsx2/memcards"))
+
+        entries = list_backups(backups)
+        self.assertEqual(sorted(e.name for e in entries), ["Mcd001.ps2", "Mcd001.ps2", name])
+        card_two = next(e for e in entries if e.stored.name == "Mcd001.ps2.1")
+        self.assertEqual(find_backup(backups, card_two.id).name, "Mcd001.ps2")
+        with self.assertRaises(LookupError):
+            find_backup(backups, "nope")
+
+        restore_backup(card_two, root, BackupSession(backups))
+        self.assertEqual((root / "Mcd001.ps2").read_bytes(), b"card two")
+        card_save = next(e for e in entries if e.category == "pcsx2/foldercards")
+        restore_backup(card_save, root, BackupSession(backups))
+        self.assertEqual((root / "Sims2.ps2/BASLUS-21265/save.dat").read_bytes(), b"first")
 
     def test_backup_prune_keeps_newest(self):
         root = self.tmp / "backups"

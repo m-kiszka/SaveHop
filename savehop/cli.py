@@ -8,7 +8,16 @@ import socket
 import sys
 
 from savehop import VERSION
-from savehop.net import DEFAULT_PORT, RemoteClient, RemoteError, SaveHopServer, local_addresses
+from savehop.net import (
+    DEFAULT_PORT,
+    DiscoveryResponder,
+    RemoteClient,
+    RemoteError,
+    SaveHopServer,
+    discover,
+    discovery_info,
+    local_addresses,
+)
 from savehop.paths import app_data_dir, detect
 from savehop.plan import PREFER_CHOICES
 from savehop.procs import running_emulators
@@ -58,6 +67,11 @@ def cmd_serve(args) -> int:
         return 2
     server.backups.prune()
     port = server.server_address[1]
+    try:
+        responder = DiscoveryResponder(discovery_info(server.machine_id, port), bind=args.bind)
+    except OSError as exc:
+        responder = None
+        print(f"note: other machines cannot find this one with `find` ({exc})")
     print(f"SaveHop {VERSION} serving on port {port}")
     for category, root in det.roots.items():
         print(f"  {SPECS[category].label}: {root}")
@@ -72,7 +86,22 @@ def cmd_serve(args) -> int:
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        if responder is not None:
+            responder.close()
         server.server_close()
+    return 0
+
+
+def cmd_find(args) -> int:
+    machines = discover(timeout=args.timeout)
+    if not machines:
+        print("No machines found. Is `serve` running there (or “Allow connections” turned on),")
+        print(f"and does its firewall allow UDP port {DEFAULT_PORT}?")
+        return 1
+    for m in machines:
+        port = m.get("port")
+        address = m["address"] if port in (None, DEFAULT_PORT) else f"{m['address']}:{port}"
+        print(f"  {address:<22} {m.get('hostname', '?')}  ({m.get('platform', '?')}, SaveHop {m.get('version', '?')})")
     return 0
 
 
@@ -127,6 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
     p.add_argument("--token", help="session token (default: random)")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("find", help="list machines on the local network that run `serve` or allow connections")
+    p.add_argument("--timeout", type=float, default=1.5, help="seconds to wait for answers")
+    p.set_defaults(func=cmd_find)
 
     p = sub.add_parser("sync", help="sync with a machine that runs `serve`")
     p.add_argument("host", help=f"address of the other machine, optionally host:port (default port {DEFAULT_PORT})")

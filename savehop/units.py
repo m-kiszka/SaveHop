@@ -1,8 +1,11 @@
 """Save units: the smallest thing that is synced as a whole.
 
-A unit is one top-level entry of a category folder: a PCSX2 memory card (a .ps2 file or a
-folder card), a PCSX2 savestate file, or one RPCS3 savedata directory. Units travel as zip
-archives and are identified by a content hash that is the same on disk and inside the zip.
+A unit is a PCSX2 memory card file (.ps2), one save inside a PCSX2 folder card
+("Card.ps2/BASLUS-21265"), a PCSX2 savestate file, or one RPCS3 savedata directory. Units travel
+as zip archives and are identified by a content hash that is the same on disk and inside the zip.
+
+A folder-card save travels with a copy of its card's _pcsx2_superblock (stored in the archive
+under AUX_SUPERBLOCK, outside the hash), so the card can be created on a machine that lacks it.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -21,10 +25,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from savehop.paths import PCSX2_MEMCARDS, PCSX2_SSTATES, RPCS3_SAVEDATA
+from savehop.paths import PCSX2_FOLDERCARDS, PCSX2_MEMCARDS, PCSX2_SSTATES, RPCS3_SAVEDATA
 
 CHUNK = 1 << 20
 MISSING = "none"
+SUPERBLOCK = "_pcsx2_superblock"
+AUX_SUPERBLOCK = ".savehop-card-superblock"
 
 
 @dataclass(frozen=True)
@@ -35,10 +41,16 @@ class CategorySpec:
     allow_files: bool
     suffixes: tuple[str, ...] | None
     optional: bool = False
+    nested: bool = False  # units are "<card>.ps2/<save>" inside folder cards
+    shares_root_with: str | None = None
 
 
 SPECS: dict[str, CategorySpec] = {
-    PCSX2_MEMCARDS: CategorySpec(PCSX2_MEMCARDS, "PCSX2 memory cards", True, True, (".ps2",)),
+    PCSX2_MEMCARDS: CategorySpec(PCSX2_MEMCARDS, "PCSX2 memory card files", False, True, (".ps2",)),
+    PCSX2_FOLDERCARDS: CategorySpec(
+        PCSX2_FOLDERCARDS, "PCSX2 folder card saves", True, False, None, nested=True,
+        shares_root_with=PCSX2_MEMCARDS,
+    ),
     PCSX2_SSTATES: CategorySpec(PCSX2_SSTATES, "PCSX2 savestates", False, True, (".p2s",), optional=True),
     RPCS3_SAVEDATA: CategorySpec(RPCS3_SAVEDATA, "RPCS3 saves", True, False, None),
 }
@@ -77,7 +89,20 @@ def is_valid_name(name: str) -> bool:
     )
 
 
+def is_folder_card_name(name: str) -> bool:
+    return is_valid_name(name) and name.lower().endswith(".ps2")
+
+
+def is_valid_unit_name(name: str) -> bool:
+    """One valid component, or two for a folder-card save."""
+    parts = name.split("/")
+    return 1 <= len(parts) <= 2 and all(is_valid_name(p) for p in parts)
+
+
 def name_allowed(spec: CategorySpec, name: str) -> bool:
+    if spec.nested:
+        parts = name.split("/")
+        return len(parts) == 2 and is_folder_card_name(parts[0]) and is_valid_name(parts[1])
     if not is_valid_name(name):
         return False
     return spec.suffixes is None or name.lower().endswith(spec.suffixes)
@@ -138,6 +163,15 @@ def scan_category(root: Path, spec: CategorySpec) -> dict[str, UnitInfo]:
     units: dict[str, UnitInfo] = {}
     if not root.is_dir():
         return units
+    if spec.nested:
+        for card in sorted(root.iterdir()):
+            if not (card.is_dir() and is_folder_card_name(card.name)):
+                continue
+            for save in sorted(card.iterdir()):
+                if save.is_dir() and is_valid_name(save.name):
+                    name = f"{card.name}/{save.name}"
+                    units[name] = unit_info(root, name)
+        return units
     for entry in sorted(root.iterdir()):
         if not name_allowed(spec, entry.name):
             continue
@@ -185,6 +219,10 @@ def icon_sys_title(path: Path) -> str | None:
             data = stream.read(964)
     except OSError:
         return None
+    return icon_sys_text(data)
+
+
+def icon_sys_text(data: bytes) -> str | None:
     if len(data) < 0xC0 + 68 or data[:4] != b"PS2D":
         return None
     raw = data[0xC0:0xC0 + 68].split(b"\0", 1)[0]
@@ -227,20 +265,25 @@ def zip_from_files(entries: list[tuple[str, bytes, float]]) -> bytes:
     return buf.getvalue()
 
 
-def pack_unit(root: Path, name: str) -> bytes:
+def pack_unit(root: Path, name: str, as_name: str | None = None) -> bytes:
+    """Zip root/name. The archive calls the unit `as_name` (default: name)."""
     path = root / name
+    arc = as_name or name
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
         if path.is_file():
-            zf.write(path, name)
+            zf.write(path, arc)
         else:
-            zf.writestr(zipfile.ZipInfo(name + "/"), b"")
+            zf.writestr(zipfile.ZipInfo(arc + "/"), b"")
             for item in sorted(path.rglob("*")):
-                arcname = f"{name}/{item.relative_to(path).as_posix()}"
+                arcname = f"{arc}/{item.relative_to(path).as_posix()}"
                 if item.is_dir():
                     zf.write(item, arcname + "/")
                 elif item.is_file():
                     zf.write(item, arcname)
+            superblock = path.parent / SUPERBLOCK
+            if "/" in arc and superblock.is_file():
+                zf.write(superblock, AUX_SUPERBLOCK)
     return buf.getvalue()
 
 
@@ -250,12 +293,14 @@ def _check_members(zf: zipfile.ZipFile, name: str) -> list[zipfile.ZipInfo]:
         raise ValueError("empty archive")
     for info in infos:
         member = info.filename
+        if member == AUX_SUPERBLOCK and "/" in name:
+            continue
         parts = member.rstrip("/").split("/")
         if "\\" in member or member.startswith("/") or any(p in ("", ".", "..") for p in parts):
             raise ValueError(f"unsafe path in archive: {member!r}")
         if any(c in _FORBIDDEN or ord(c) < 32 for p in parts for c in p):
             raise ValueError(f"unsafe path in archive: {member!r}")
-        if parts[0] != name:
+        if member.rstrip("/") != name and not member.startswith(name + "/"):
             raise ValueError(f"archive member outside unit {name!r}: {member!r}")
     if any(i.filename == name for i in infos) and len(infos) != 1:
         raise ValueError("archive mixes a file unit with other entries")
@@ -266,7 +311,10 @@ def hash_zip(data: bytes, name: str) -> str:
     """Hash of the unit inside an archive; equals hash_unit() of the unit once extracted."""
     h = hashlib.sha256()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        files = sorted((i for i in _check_members(zf, name) if not i.is_dir()), key=lambda i: i.filename)
+        files = sorted(
+            (i for i in _check_members(zf, name) if not i.is_dir() and i.filename != AUX_SUPERBLOCK),
+            key=lambda i: i.filename,
+        )
         for info in files:
             with zf.open(info) as stream:
                 _feed(h, info.filename, info.file_size, stream)
@@ -286,13 +334,18 @@ def install_unit(root: Path, name: str, data: bytes, backup_dir: Path) -> Path |
 
     Returns the backup path, or None when there was nothing to back up.
     """
-    if not is_valid_name(name):
+    if not is_valid_unit_name(name):
         raise ValueError(f"invalid unit name: {name!r}")
-    root.mkdir(parents=True, exist_ok=True)
+    dest = root / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".savehop-staging-", dir=root))
     try:
+        superblock_data = None
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             for info in _check_members(zf, name):
+                if info.filename == AUX_SUPERBLOCK:
+                    superblock_data = zf.read(info)
+                    continue
                 target = staging.joinpath(*info.filename.rstrip("/").split("/"))
                 if info.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -306,11 +359,19 @@ def install_unit(root: Path, name: str, data: bytes, backup_dir: Path) -> Path |
         if not new.exists():
             raise ValueError("archive does not contain the unit")
 
-        dest = root / name
+        card_superblock = dest.parent / SUPERBLOCK if "/" in name else None
+        if card_superblock is not None and not card_superblock.exists():
+            if superblock_data is None:
+                raise ValueError(f"the memory card {dest.parent.name} has no {SUPERBLOCK} to restore it with")
+            card_superblock.write_bytes(superblock_data)
+
         backup = None
         if dest.exists() or dest.is_symlink():
             backup_dir.mkdir(parents=True, exist_ok=True)
             backup = _unique(backup_dir / name)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if card_superblock is not None and not (backup.parent / SUPERBLOCK).exists():
+                shutil.copy2(card_superblock, backup.parent / SUPERBLOCK)  # lets the backup recreate the card
             shutil.move(str(dest), str(backup))
         try:
             os.replace(new, dest)
@@ -326,6 +387,9 @@ def install_unit(root: Path, name: str, data: bytes, backup_dir: Path) -> Path |
 # ---------------------------------------------------------------- backups
 
 
+SESSION_FORMAT = "%Y%m%d-%H%M%S-%f"
+
+
 class BackupSession:
     """One timestamped backup folder per sync run, created lazily. Old sessions are pruned."""
 
@@ -333,7 +397,7 @@ class BackupSession:
 
     def __init__(self, backups_root: Path):
         self.backups_root = backups_root
-        self.path = backups_root / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        self.path = backups_root / datetime.now().strftime(SESSION_FORMAT)
         self.used = False
 
     def dir_for(self, category: str) -> Path:
@@ -346,6 +410,78 @@ class BackupSession:
         sessions = sorted(p for p in self.backups_root.iterdir() if p.is_dir())
         for old in sessions[: max(0, len(sessions) - self.KEEP)]:
             shutil.rmtree(old, ignore_errors=True)
+
+
+@dataclass
+class BackupEntry:
+    id: str           # "<session>/<category>/<stored name>", relative to the backups folder
+    session: str
+    time: float
+    category: str
+    name: str         # the unit name it restores to
+    stored: Path
+    info: UnitInfo
+
+
+def _session_time(session: Path) -> float:
+    try:
+        return datetime.strptime(session.name, SESSION_FORMAT).timestamp()
+    except ValueError:
+        return session.stat().st_mtime
+
+
+def _restore_name(spec: CategorySpec, stored: str) -> str | None:
+    """Backups of the same unit within one run get ".1", ".2" suffixes; strip them."""
+    if name_allowed(spec, stored):
+        return stored
+    head, sep, tail = stored.rpartition("/")
+    match = re.fullmatch(r"(.+)\.\d+", tail)
+    if match:
+        candidate = f"{head}{sep}{match.group(1)}"
+        if name_allowed(spec, candidate):
+            return candidate
+    return None
+
+
+def list_backups(backups_root: Path) -> list[BackupEntry]:
+    entries: list[BackupEntry] = []
+    if not backups_root.is_dir():
+        return entries
+    for session in sorted((p for p in backups_root.iterdir() if p.is_dir()), reverse=True):
+        when = _session_time(session)
+        for category, spec in SPECS.items():
+            folder = session.joinpath(*category.split("/"))
+            if not folder.is_dir():
+                continue
+            if spec.nested:
+                stored_names = [f"{card.name}/{save.name}" for card in sorted(folder.iterdir()) if card.is_dir()
+                                for save in sorted(card.iterdir()) if save.is_dir()]
+            else:
+                stored_names = [p.name for p in sorted(folder.iterdir())]
+            for stored in stored_names:
+                name = _restore_name(spec, stored)
+                if name is None:
+                    continue
+                entries.append(BackupEntry(
+                    id=f"{session.name}/{category}/{stored}", session=session.name, time=when,
+                    category=category, name=name, stored=folder / stored, info=unit_info(folder, stored),
+                ))
+    return entries
+
+
+def find_backup(backups_root: Path, entry_id: str) -> BackupEntry:
+    for entry in list_backups(backups_root):
+        if entry.id == entry_id:
+            return entry
+    raise LookupError("This backup no longer exists.")
+
+
+def restore_backup(entry: BackupEntry, root: Path, session: BackupSession) -> Path | None:
+    """Put a backed-up save back in place. The version it replaces is backed up in `session`."""
+    folder = entry.stored.parents[entry.name.count("/")]
+    stored_name = entry.stored.relative_to(folder).as_posix()
+    data = pack_unit(folder, stored_name, as_name=entry.name)
+    return install_unit(root, entry.name, data, session.dir_for(entry.category))
 
 
 def iter_categories(include_optional: bool, only: str | None = None) -> Iterator[str]:

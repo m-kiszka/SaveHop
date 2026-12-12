@@ -24,14 +24,41 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from savehop import VERSION
-from savehop.net import DEFAULT_PORT, RemoteClient, RemoteError, SaveHopServer, local_addresses
+from savehop import PROTOCOL, VERSION
+from savehop.net import (
+    DEFAULT_PORT,
+    DiscoveryResponder,
+    RemoteClient,
+    RemoteError,
+    SaveHopServer,
+    discover,
+    discovery_info,
+    local_addresses,
+)
 from savehop.paths import app_data_dir, detect, expand_path
 from savehop.plan import CONFLICT, PULL, PUSH, Action
 from savehop.procs import running_emulators
 from savehop.state import SyncState, machine_id
 from savehop.sync import Prepared, execute, prepare
-from savehop.units import MISSING, SPECS, hash_zip, iter_categories, name_allowed, scan_category, split_key, zip_from_files
+from savehop.units import (
+    MISSING,
+    SPECS,
+    SUPERBLOCK,
+    AUX_SUPERBLOCK,
+    BackupSession,
+    find_backup,
+    hash_zip,
+    icon_sys_text,
+    is_folder_card_name,
+    is_valid_name,
+    iter_categories,
+    list_backups,
+    name_allowed,
+    restore_backup,
+    scan_category,
+    split_key,
+    zip_from_files,
+)
 
 KEY_HEADER = "X-UI-Key"
 EMULATOR_NAMES = {"pcsx2": "PCSX2", "rpcs3": "RPCS3"}
@@ -64,6 +91,10 @@ class GuiApp:
         self.running = running
         self.lan_bind = "0.0.0.0"
         self.serve_port = DEFAULT_PORT
+        self.discovery_port = DEFAULT_PORT  # UDP
+        self.discovery_targets: list[str] | None = None  # None = broadcast
+        self.discovery: DiscoveryResponder | None = None
+        self.discovery_note: str | None = None
         self.data_dir = data_dir
         self.machine_id = machine_id(data_dir)
         self.settings_path = data_dir / "gui.json"
@@ -84,6 +115,8 @@ class GuiApp:
         settings.setdefault("last_token", "")
         settings.setdefault("states", False)
         settings.setdefault("serve_token", secrets.token_hex(3))
+        if not isinstance(settings.get("peers"), dict):
+            settings["peers"] = {}  # machine_id -> {host, token, hostname}: machines connected before
         settings.pop("serve_port", None)  # no longer stored: the port is DEFAULT_PORT
         return settings
 
@@ -108,7 +141,8 @@ class GuiApp:
                 "optional": spec.optional,
                 "root": str(root) if root else None,
                 "source": det.sources.get(category),
-                "custom": category in self._path_overrides(),
+                "custom": (spec.shares_root_with or category) in self._path_overrides(),
+                "shares_root_with": spec.shares_root_with,
                 "exists": bool(root and root.is_dir()),
                 "units": [
                     {"name": n, "size": u.size, "mtime": u.mtime, "kind": u.kind, "titles": u.titles}
@@ -139,6 +173,7 @@ class GuiApp:
         """Choose the folder of a category by hand (stored in config.json); empty = automatic."""
         if category not in SPECS:
             raise ApiError(400, f"unknown category: {category}")
+        category = SPECS[category].shares_root_with or category
         config = self._read_config()
         paths = config.get("paths") if isinstance(config.get("paths"), dict) else {}
         if raw and raw.strip():
@@ -168,6 +203,8 @@ class GuiApp:
             "token": self.settings["serve_token"],
             "addresses": [],
             "events": [],
+            "discoverable": self.discovery is not None,
+            "discovery_note": self.discovery_note if running else None,
         }
         if running:
             status["port"] = self.lan.server_address[1]
@@ -201,16 +238,101 @@ class GuiApp:
             server.backups.prune()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.lan = server
+            self._start_discovery(server.server_address[1])
             self._save_settings()
         elif not enable:
             self.stop_lan()
         return self.lan_status()
 
+    def _start_discovery(self, tcp_port: int) -> None:
+        self.discovery_note = None
+        try:
+            self.discovery = DiscoveryResponder(
+                discovery_info(self.machine_id, tcp_port), port=self.discovery_port, bind=self.lan_bind
+            )
+        except OSError as exc:
+            self.discovery = None
+            self.discovery_note = (f"Other machines cannot find this one automatically (UDP port "
+                                   f"{self.discovery_port}: {exc}). Type its address there instead.")
+
     def stop_lan(self) -> None:
+        if self.discovery is not None:
+            self.discovery.close()
+            self.discovery = None
         if self.lan is not None:
             self.lan.shutdown()
             self.lan.server_close()
             self.lan = None
+
+    # ------------------------------------------------------------ discovery
+
+    def find_machines(self) -> dict:
+        """Machines on the network that have “Allow connections” turned on."""
+        try:
+            found = discover(port=self.discovery_port, targets=self.discovery_targets)
+        except OSError as exc:
+            raise ApiError(500, f"Could not search the network: {exc}") from None
+        machines = []
+        for info in found:
+            mid = str(info.get("machine_id"))
+            if mid == self.machine_id:
+                continue
+            port = info.get("port")
+            host = info["address"] if port in (None, DEFAULT_PORT) else f"{info['address']}:{port}"
+            known = self.settings["peers"].get(mid) or {}
+            machines.append({
+                "machine_id": mid,
+                "hostname": info.get("hostname") or info["address"],
+                "platform": info.get("platform"),
+                "version": info.get("version"),
+                "compatible": info.get("protocol") == PROTOCOL,
+                "host": host,
+                "token": known.get("token") or "",
+            })
+        return {"machines": machines}
+
+    def _remember_peer(self, info: dict, host: str, token: str) -> None:
+        mid = info.get("machine_id")
+        if not mid:
+            return
+        self.settings["peers"][str(mid)] = {"host": host, "token": token, "hostname": info.get("hostname", "")}
+        self._save_settings()
+
+    # ------------------------------------------------------------ backups
+
+    @property
+    def backups_root(self) -> Path:
+        return self.data_dir / "backups"
+
+    def backups(self) -> dict:
+        entries = []
+        for e in list_backups(self.backups_root):
+            entries.append({
+                "id": e.id, "session": e.session, "time": e.time, "category": e.category,
+                "label": SPECS[e.category].label, "name": e.name, "size": e.info.size,
+                "mtime": e.info.mtime, "kind": e.info.kind, "titles": e.info.titles,
+            })
+        return {"folder": str(self.backups_root), "backups": entries}
+
+    def restore(self, entry_id: str, force: bool) -> dict:
+        running = self.running()
+        if running and not force:
+            raise ApiError(409, f"Close {', '.join(running)} first: restoring while it runs can corrupt saves.")
+        with self.work_lock:
+            try:
+                entry = find_backup(self.backups_root, entry_id)
+            except LookupError as exc:
+                raise ApiError(404, str(exc)) from None
+            root = self.detect().roots.get(entry.category)
+            if root is None:
+                raise ApiError(409, f"{SPECS[entry.category].label}: the folder was not found on this machine.")
+            session = BackupSession(self.backups_root)
+            try:
+                replaced = restore_backup(entry, root, session)
+            except (OSError, ValueError) as exc:
+                raise ApiError(500, f"Could not restore {entry.name}: {exc}") from None
+            session.prune()
+        return {"name": entry.name, "folder": str(root), "replaced_backup": str(replaced) if replaced else None}
 
     # ------------------------------------------------------------ compare / sync
 
@@ -232,6 +354,7 @@ class GuiApp:
                 )
             except RemoteError as exc:
                 raise ApiError(502, _friendly(str(exc))) from None
+            self._remember_peer(prepared.info, host, token)
             self.prepared = prepared
             self.plan_id = uuid.uuid4().hex
         return self._plan_json(prepared)
@@ -310,24 +433,11 @@ UPLOAD_HINTS = {
 }
 
 
-def _upload_unit(app: "GuiApp", body: dict) -> dict:
-    """Send a save chosen in the browser to the other machine, without syncing anything else."""
-    category = str(body.get("category", ""))
-    name = str(body.get("name", "")).strip()
-    files = body.get("files")
-    if category not in SPECS:
-        raise ApiError(400, f"unknown save type: {category}")
-    spec = SPECS[category]
-    if not name_allowed(spec, name):
-        raise ApiError(400, f"“{name}” is not a valid name here. {UPLOAD_HINTS[category]}")
+def _decode_files(files, is_file: bool) -> list[tuple[str, bytes, float]]:
+    """[(path inside the chosen folder, or "" for a single file, content, mtime)]"""
     if not isinstance(files, list) or not files:
         raise ApiError(400, "Choose a file or a folder first.")
-
-    # kind "file": one file sent as the unit; kind "dir": paths are relative to the chosen folder.
-    is_file = body.get("kind") == "file"
-    if is_file and (len(files) != 1 or not spec.allow_files) or not is_file and not spec.allow_dirs:
-        raise ApiError(400, UPLOAD_HINTS[category])
-    entries = []
+    decoded = []
     for item in files:
         if not isinstance(item, dict):
             raise ApiError(400, "invalid file entry")
@@ -337,11 +447,59 @@ def _upload_unit(app: "GuiApp", body: dict) -> dict:
         try:
             content = base64.b64decode(str(item.get("data", "")), validate=True)
         except (binascii.Error, ValueError):
-            raise ApiError(400, f"could not read {inner or name}") from None
-        entries.append((name if is_file else f"{name}/{inner}", content, float(item.get("mtime") or 0) / 1000))
-    data = zip_from_files(entries)
+            raise ApiError(400, f"could not read {inner or 'the file'}") from None
+        decoded.append((inner, content, float(item.get("mtime") or 0) / 1000))
+    return decoded
+
+
+def _upload_units(category: str, name: str, kind: str, files) -> list[tuple[str, str, bytes, list[str]]]:
+    """Turn what was chosen in the browser into units: [(category, unit name, zip, titles)].
+
+    A folder card (a folder named *.ps2) becomes one unit per save inside it, like a sync does.
+    """
+    if category not in UPLOAD_HINTS:
+        raise ApiError(400, f"unknown save type: {category}")
+    spec = SPECS[category]
+    is_file = kind == "file"
+    decoded = _decode_files(files, is_file)
+
+    if category == "pcsx2/memcards" and not is_file:
+        if not is_folder_card_name(name):
+            raise ApiError(400, f"“{name}” is not a valid name here. {UPLOAD_HINTS[category]}")
+        superblock = next((c for p, c, _ in decoded if p == SUPERBLOCK), None)
+        saves: dict[str, list] = {}
+        for inner, content, mtime in decoded:
+            save, sep, rest = inner.partition("/")
+            if sep and rest and is_valid_name(save):
+                saves.setdefault(save, []).append((f"{name}/{save}/{rest}", content, mtime))
+        if not saves:
+            raise ApiError(400, f"{name} has no saves in it. A folder card holds one folder per save.")
+        units = []
+        for save, entries in sorted(saves.items()):
+            if superblock is not None:
+                entries = entries + [(AUX_SUPERBLOCK, superblock, 0.0)]
+            icon = next((c for p, c, _ in entries if p == f"{name}/{save}/icon.sys"), None)
+            title = icon_sys_text(icon) if icon else None
+            units.append(("pcsx2/foldercards", f"{name}/{save}", zip_from_files(entries), [title] if title else []))
+        return units
+
+    if not name_allowed(spec, name):
+        raise ApiError(400, f"“{name}” is not a valid name here. {UPLOAD_HINTS[category]}")
+    if is_file and (len(decoded) != 1 or not spec.allow_files) or not is_file and not spec.allow_dirs:
+        raise ApiError(400, UPLOAD_HINTS[category])
+    entries = [(name if is_file else f"{name}/{inner}", content, mtime) for inner, content, mtime in decoded]
+    return [(category, name, zip_from_files(entries), [])]
+
+
+def _upload_unit(app: "GuiApp", body: dict) -> dict:
+    """Send a save chosen in the browser to the other machine, without syncing anything else.
+
+    Nothing is replaced unless `overwrite` is set: the answer lists what already exists there.
+    """
+    name = str(body.get("name", "")).strip()
+    units = _upload_units(str(body.get("category", "")), name, str(body.get("kind", "")), body.get("files"))
     try:
-        digest = hash_zip(data, name)
+        digests = [hash_zip(data, unit_name) for _, unit_name, data, _ in units]
     except ValueError as exc:
         raise ApiError(400, str(exc)) from None
 
@@ -349,25 +507,58 @@ def _upload_unit(app: "GuiApp", body: dict) -> dict:
     if not host or not token:
         raise ApiError(400, "Enter the other machine's address and code in “Sync with another machine”.")
     client = RemoteClient(host, token, timeout=120)
+    categories = sorted({c for c, _, _, _ in units})
     try:
         info = client.info()
-        remote_units, remote_roots, running = client.manifest([category])
+        remote_units, remote_roots, running = client.manifest(categories)
         peer = info.get("hostname", "the other machine")
-        if category not in remote_roots:
-            raise ApiError(409, f"{spec.label} folder was not found on {peer}.")
+        missing = [c for c in categories if c not in remote_roots]
+        if missing:
+            raise ApiError(409, f"{SPECS[missing[0]].label}: the folder was not found on {peer}.")
         if running and not body.get("force"):
             raise ApiError(409, f"Close {', '.join(running)} on {peer} first: it may have its saves open.")
-        current = remote_units.get(category, {}).get(name)
-        result = {"peer": peer, "name": name, "folder": remote_roots[category]}
-        if current is not None and current.hash == digest:
-            return {**result, "status": "identical"}
-        if current is not None and not body.get("overwrite"):
-            return {**result, "status": "exists",
-                    "remote": {"mtime": current.mtime, "size": current.size, "titles": current.titles}}
-        client.put_unit(f"{category}/{name}", data, digest, current.hash if current else MISSING)
+        app._remember_peer(info, host, token)
+
+        results = []
+        for (category, unit_name, data, titles), digest in zip(units, digests):
+            current = remote_units.get(category, {}).get(unit_name)
+            entry = {"name": unit_name, "titles": titles, "current": current, "data": data,
+                     "digest": digest, "category": category}
+            if current is None:
+                entry["status"] = "new"
+            elif current.hash == digest:
+                entry["status"] = "identical"
+            else:
+                entry["status"] = "exists"
+            results.append(entry)
+
+        if not body.get("overwrite") and any(r["status"] == "exists" for r in results):
+            status = "exists"  # ask first; send nothing yet
+        else:
+            status = "done"
+            for r in results:
+                if r["status"] == "identical":
+                    continue
+                current = r["current"]
+                client.put_unit(f"{r['category']}/{r['name']}", r["data"], r["digest"],
+                                current.hash if current else MISSING)
+                r["status"] = "replaced" if current else "sent"
     except RemoteError as exc:
         raise ApiError(502, _friendly(str(exc))) from None
-    return {**result, "status": "replaced" if current else "sent"}
+
+    def public(r: dict) -> dict:
+        current = r["current"]
+        out = {"name": r["name"], "status": r["status"], "titles": r["titles"] or (current.titles if current else [])}
+        if r["status"] == "exists":
+            out["remote"] = {"mtime": current.mtime, "size": current.size, "titles": current.titles}
+        return out
+
+    return {
+        "peer": peer,
+        "folder": remote_roots[categories[0]],
+        "status": status,
+        "units": [public(r) for r in results],
+    }
 
 
 def _friendly(message: str) -> str:
@@ -456,6 +647,13 @@ class _GuiHandler(BaseHTTPRequestHandler):
             elif method == "POST" and path == "/api/lan":
                 body = self._body()
                 self._json(200, app.set_lan(bool(body.get("enable")), bool(body.get("new_token"))))
+            elif method == "GET" and path == "/api/discover":
+                self._json(200, app.find_machines())
+            elif method == "GET" and path == "/api/backups":
+                self._json(200, app.backups())
+            elif method == "POST" and path == "/api/restore":
+                body = self._body()
+                self._json(200, app.restore(str(body.get("id", "")), bool(body.get("force"))))
             elif method == "POST" and path == "/api/upload":
                 self._json(200, _upload_unit(app, self._body(UPLOAD_LIMIT)))
             elif method == "POST" and path == "/api/path":

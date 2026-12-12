@@ -162,6 +162,19 @@
   .log { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; background: var(--surface-2); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
   .spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: -3px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  /* found machines */
+  .found { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+  .found button {
+    width: 100%; text-align: left; display: flex; justify-content: space-between; gap: 10px; align-items: center;
+  }
+  .found .meta { font-size: 13px; color: var(--ink-2); }
+
+  /* backups */
+  #backups-box > summary::-webkit-details-marker { display: none; }
+  .session + .session { margin-top: 10px; }
+  .session > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
+  .backup { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .backup .sub { font-size: 13px; color: var(--ink-2); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -188,6 +201,11 @@
     <div class="card">
       <h2>Sync with another machine</h2>
       <p class="hint">On the other machine, open SaveHop and turn on “Allow connections”. Then enter the address and code it shows.</p>
+      <div class="row" style="margin-bottom:12px">
+        <button type="button" class="small" id="find">Find machines</button>
+        <span id="find-status" class="muted" style="font-size:13px"></span>
+      </div>
+      <ul class="found" id="found" hidden></ul>
       <form id="connect-form">
         <label class="field"><span>Address</span>
           <input type="text" id="host" placeholder="192.168.1.50 or steamdeck.local" autocomplete="off" spellcheck="false">
@@ -230,7 +248,7 @@
     <p class="hint">Pick one save on this computer and copy it to the other machine, into the right emulator folder. Uses the address and code from “Sync with another machine”. Nothing else is synced.</p>
     <label class="field"><span>Type</span>
       <select id="send-type">
-        <option value="pcsx2/memcards">PCSX2 memory card (.ps2 file, or folder ending in .ps2)</option>
+        <option value="pcsx2/memcards">PCSX2 memory card (.ps2 file, or a folder card: folder ending in .ps2)</option>
         <option value="rpcs3/savedata">RPCS3 save (one folder from savedata)</option>
         <option value="pcsx2/sstates">PCSX2 savestate (.p2s file)</option>
       </select>
@@ -279,6 +297,19 @@
   <section id="result" class="card" hidden>
     <h2>Result</h2>
     <div id="result-body"></div>
+  </section>
+
+  <section class="card">
+    <details id="backups-box">
+      <summary class="row spread" style="cursor:pointer; list-style:none">
+        <h2>Backups</h2>
+        <span class="muted" style="font-size:13px" id="backups-count">Show</span>
+      </summary>
+      <p class="hint" style="margin-top:8px">Every save SaveHop replaced on this machine, kept for the last 30 syncs. Restoring puts the old version back; the version it replaces is backed up too.</p>
+      <div id="backups-banner"></div>
+      <div id="backups-list"><div class="muted">Loading…</div></div>
+      <p class="hint mono" id="backups-folder" style="margin-top:12px"></p>
+    </details>
   </section>
 </div>
 
@@ -427,8 +458,11 @@ function renderCategory(c) {
       el("span", { class: "muted", style: "font-size:13px" }, !c.root ? "not found"
         : c.units.length ? `${plural(c.units.length, "save")} · ${size(total)}`
         : c.exists ? "no saves yet" : "folder does not exist yet")),
-    c.root ? el("div", { class: "mono muted", title: c.source ? `Found via ${c.source}` : "" }, c.root) : null,
-    folderControl(c),
+    c.shares_root_with
+      ? el("div", { class: "muted", style: "font-size:13px; margin-top:4px" },
+          "Folders ending in .ps2 next to the memory card files. Each save inside is synced on its own.")
+      : [c.root ? el("div", { class: "mono muted", title: c.source ? `Found via ${c.source}` : "" }, c.root) : null,
+         folderControl(c)],
     c.units.length ? el("ul", { class: "saves" }, c.units.map((u) => el("li", {},
       el("span", {}, u.name, titlesOf(u) ? el("div", { class: "muted" }, titlesOf(u)) : null),
       el("span", { class: "muted" }, size(u.size))))) : null);
@@ -451,6 +485,9 @@ function renderLan(s) {
     if (port) {
       $("lan-addresses").append(el("div", { class: "muted", style: "font-size:13px; margin-top:4px" },
         `Port ${s.default_port} was busy, so ${s.port} is used: type the address with “${port}” on the other machine.`));
+    }
+    if (s.discovery_note) {
+      $("lan-addresses").append(el("div", { class: "muted", style: "font-size:13px; margin-top:4px" }, s.discovery_note));
     }
     $("lan-token").textContent = s.token;
     const events = s.events.slice().reverse();
@@ -478,6 +515,92 @@ $("lan-newcode").addEventListener("click", async () => {
   try { renderLan(await api("POST", "lan", { enable: true, new_token: true })); }
   catch (err) { showError(err.message); }
 });
+
+/* ---------------------------------------------------------------- find machines */
+
+$("find").addEventListener("click", async () => {
+  const done = busy($("find"), "Searching…");
+  $("find-status").textContent = "";
+  try {
+    const { machines } = await api("GET", "discover");
+    $("found").hidden = !machines.length;
+    $("find-status").textContent = machines.length ? "Pick one:" :
+      "Nothing found. Turn on “Allow connections” there. If it is on, its firewall may block SaveHop: type the address by hand.";
+    $("found").replaceChildren(...machines.map((m) => el("li", {},
+      el("button", { type: "button", class: "small", onclick: () => {
+        $("host").value = m.host;
+        $("token").value = m.token || "";
+        $("found").hidden = true;
+        $("find-status").textContent = m.token ? `${m.hostname} selected.` : `${m.hostname} selected. Enter the code it shows.`;
+        if (!m.token) $("token").focus();
+      } },
+        el("span", {}, el("strong", {}, m.hostname), " ", el("span", { class: "meta" }, `${m.platform || ""} · ${m.host}`)),
+        el("span", { class: "meta" }, !m.compatible ? `SaveHop ${m.version}: update it`
+          : m.token ? "code remembered" : "")))));
+  } catch (err) {
+    $("find-status").textContent = err.message;
+  } finally {
+    done();
+  }
+});
+
+/* ---------------------------------------------------------------- backups */
+
+async function loadBackups() {
+  try {
+    renderBackups(await api("GET", "backups"));
+  } catch (err) {
+    $("backups-list").replaceChildren(el("div", { class: "banner bad" }, err.message));
+  }
+}
+
+function renderBackups(data) {
+  $("backups-folder").textContent = data.folder;
+  $("backups-count").textContent = plural(data.backups.length, "backup");
+  const sessions = new Map();
+  for (const b of data.backups) {
+    if (!sessions.has(b.session)) sessions.set(b.session, []);
+    sessions.get(b.session).push(b);
+  }
+  $("backups-list").replaceChildren(...(sessions.size ? [...sessions].map(([, items], i) =>
+    el("details", { class: "session", open: i === 0 },
+      el("summary", {}, `Replaced ${when(items[0].time)}`, el("span", { class: "muted", style: "font-weight:400" }, ` · ${plural(items.length, "save")}`)),
+      items.map(renderBackup)))
+    : [el("div", { class: "muted" }, "No backups yet. They appear here after a sync replaces a save on this machine.")]));
+}
+
+function renderBackup(b) {
+  const actions = el("div", { class: "row", style: "gap:6px" });
+  const idle = () => actions.replaceChildren(el("button", { class: "small", type: "button", onclick: confirm }, "Restore"));
+  function confirm() {
+    actions.replaceChildren(
+      el("button", { class: "small primary", type: "button", onclick: () => restore(false) }, "Restore now"),
+      el("button", { class: "small", type: "button", onclick: idle }, "Cancel"));
+  }
+  async function restore(force) {
+    const banner = $("backups-banner");
+    banner.replaceChildren();
+    try {
+      const r = await api("POST", "restore", { id: b.id, force });
+      banner.append(el("div", { class: "banner ok" }, `Restored ${r.name} in `, el("span", { class: "mono" }, r.folder), "."));
+      loadLocal();
+      loadBackups();
+    } catch (err) {
+      const running = err.message.startsWith("Close ");
+      banner.append(el("div", { class: "banner bad" }, err.message,
+        running ? el("div", { class: "row", style: "margin-top:8px" },
+          el("button", { class: "small", type: "button", onclick: () => restore(true) }, "Restore anyway")) : null));
+      idle();
+    }
+  }
+  idle();
+  return el("div", { class: "backup" },
+    el("div", {}, el("div", {}, b.name),
+      el("div", { class: "sub" }, [b.label, titlesOf(b), `saved ${when(b.mtime)}`, size(b.size)].filter(Boolean).join(" · "))),
+    actions);
+}
+
+$("backups-box").addEventListener("toggle", () => { if ($("backups-box").open) loadBackups(); });
 
 /* ---------------------------------------------------------------- compare */
 
@@ -698,6 +821,7 @@ function renderResult(r) {
     r.pushed ? el("p", { class: "hint" },
       `Saves replaced on ${r.peer} were backed up there, in its SaveHop backups folder.`) : null,
   ));
+  if ($("backups-box").open) loadBackups();
   $("result").hidden = false;
   $("result").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -762,19 +886,30 @@ async function sendSave(overwrite) {
       host: $("host").value, token: $("token").value, category: $("send-type").value,
       name: $("send-name").value, kind: chosen.kind, files, overwrite,
     });
+    const label = (u) => u.name + (titlesOf(u) ? ` (${titlesOf(u)})` : "");
     if (r.status === "exists") {
-      const titles = titlesOf(r.remote);
+      const existing = r.units.filter((u) => u.status === "exists");
+      const others = r.units.length - existing.length;
       banner.append(el("div", { class: "banner warn" },
-        `${r.peer} already has ${r.name}${titles ? ` (${titles})` : ""}, saved ${when(r.remote.mtime)}, ${size(r.remote.size)}. `,
-        "Replace it? Its current version is backed up there first.",
+        `${r.peer} already has ${existing.length === 1 ? "this save" : "these saves"} with different content:`,
+        el("ul", { style: "margin:6px 0; padding-left:20px" }, existing.map((u) =>
+          el("li", {}, `${label(u)}, saved there ${when(u.remote.mtime)}, ${size(u.remote.size)}`))),
+        others ? `${plural(others, "other save")} will be sent as well. ` : "",
+        "Replace? The versions there are backed up first.",
         el("div", { class: "row", style: "margin-top:8px" },
           el("button", { class: "small primary", type: "button", onclick: () => sendSave(true) }, "Replace"),
           el("button", { class: "small", type: "button", onclick: () => banner.replaceChildren() }, "Cancel"))));
-    } else if (r.status === "identical") {
-      banner.append(el("div", { class: "banner ok" }, `${r.peer} already has exactly this ${r.name}. Nothing to send.`));
     } else {
-      banner.append(el("div", { class: "banner ok" },
-        `${r.status === "replaced" ? "Replaced" : "Sent"} ${r.name} on ${r.peer}, in `, el("span", { class: "mono" }, r.folder), "."));
+      const copied = r.units.filter((u) => u.status !== "identical");
+      if (!copied.length) {
+        banner.append(el("div", { class: "banner ok" },
+          `${r.peer} already has exactly ${r.units.length === 1 ? "this save" : "these saves"}. Nothing to send.`));
+      } else {
+        banner.append(el("div", { class: "banner ok" },
+          `Copied to ${r.peer}, in `, el("span", { class: "mono" }, r.folder), ":",
+          el("ul", { style: "margin:6px 0 0; padding-left:20px" }, r.units.map((u) =>
+            el("li", {}, `${label(u)} · ${{ sent: "sent", replaced: "replaced", identical: "already there" }[u.status]}`)))));
+      }
     }
   } catch (err) {
     banner.append(el("div", { class: "banner bad" }, err.message));

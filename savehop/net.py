@@ -95,7 +95,7 @@ class _Handler(BaseHTTPRequestHandler):
         token = self.headers.get(TOKEN_HEADER, "")
         if hmac.compare_digest(token.encode(), self.server.token.encode()):
             return True
-        self._json(401, {"error": "wrong token"})
+        self._json(401, {"error": "wrong token", "app": "savehop", "protocol": PROTOCOL, "version": VERSION})
         return False
 
     def _query(self) -> tuple[str, dict[str, str]]:
@@ -198,6 +198,100 @@ def local_addresses() -> list[str]:
     return sorted(a for a in addresses if not a.startswith("127."))
 
 
+# ---------------------------------------------------------------- discovery
+
+DISCOVERY_REQUEST = b"SAVEHOP_DISCOVER_1"
+
+
+class DiscoveryResponder:
+    """Answers discovery broadcasts (UDP, DEFAULT_PORT) while connections are allowed.
+
+    The answer names this machine and its TCP port; it never contains the code.
+    """
+
+    def __init__(self, info: dict, port: int = DEFAULT_PORT, bind: str = ""):
+        self.info = info
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((bind, port))
+        self.sock.settimeout(0.5)
+        self.port = self.sock.getsockname()[1]
+        self.closed = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self.closed:
+            try:
+                data, address = self.sock.recvfrom(512)
+            except socket.timeout:
+                continue
+            except OSError:
+                return  # socket closed
+            if data.strip() == DISCOVERY_REQUEST:
+                try:
+                    self.sock.sendto(json.dumps(self.info).encode("utf-8"), address)
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self.closed = True
+        self.thread.join(timeout=2)
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def discovery_info(machine_id: str, tcp_port: int) -> dict:
+    return {
+        "app": "savehop", "protocol": PROTOCOL, "version": VERSION, "machine_id": machine_id,
+        "hostname": socket.gethostname(), "platform": platform.system(), "port": tcp_port,
+    }
+
+
+def broadcast_targets() -> list[str]:
+    """The global broadcast address plus the /24 broadcast of every local address (home networks)."""
+    targets = ["255.255.255.255"]
+    for address in local_addresses():
+        targets.append(address.rsplit(".", 1)[0] + ".255")
+    return list(dict.fromkeys(targets))
+
+
+def discover(timeout: float = 1.5, port: int = DEFAULT_PORT, targets: list[str] | None = None) -> list[dict]:
+    """Find machines on the local network that allow connections."""
+    found: dict[str, dict] = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("", 0))
+        for target in targets or broadcast_targets():
+            try:
+                sock.sendto(DISCOVERY_REQUEST, (target, port))
+            except OSError:
+                pass
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            sock.settimeout(remaining)
+            try:
+                data, address = sock.recvfrom(4096)
+            except (socket.timeout, OSError):
+                break
+            try:
+                info = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(info, dict) or info.get("app") != "savehop" or not info.get("machine_id"):
+                continue
+            info["address"] = address[0]
+            found.setdefault(str(info["machine_id"]), info)
+    return sorted(found.values(), key=lambda i: str(i.get("hostname", "")).lower())
+
+
+def _version_mismatch(version) -> str:
+    there = f"SaveHop {version}" if version else "an older version (savesync)"
+    return (f"The other machine runs {there}, this one SaveHop {VERSION}. "
+            "Install the same version on both machines.")
+
+
 # ---------------------------------------------------------------- client
 
 
@@ -223,16 +317,23 @@ class RemoteClient:
                 return response.read()
         except urllib.error.HTTPError as exc:
             try:
-                message = json.loads(exc.read()).get("error", exc.reason)
+                body = json.loads(exc.read())
             except ValueError:
-                message = exc.reason
-            raise RemoteError(f"{exc.code}: {message}") from None
+                body = {}
+            if exc.code == 401 and body.get("protocol") not in (None, PROTOCOL):
+                raise RemoteError(_version_mismatch(body.get("version"))) from None
+            if exc.code == 401 and body.get("app") != "savehop":
+                raise RemoteError(_version_mismatch(None)) from None
+            raise RemoteError(f"{exc.code}: {body.get('error', exc.reason)}") from None
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise RemoteError(f"cannot reach {self.base}: {reason}") from None
 
     def info(self) -> dict:
-        return json.loads(self._request("GET", "/api/info"))
+        info = json.loads(self._request("GET", "/api/info"))
+        if info.get("protocol") != PROTOCOL:
+            raise RemoteError(_version_mismatch(info.get("version")))
+        return info
 
     def manifest(self, categories: list[str]) -> tuple[dict[str, dict[str, UnitInfo]], dict[str, str], list[str]]:
         data = json.loads(self._request("GET", "/api/manifest", {"categories": ",".join(categories)}))
